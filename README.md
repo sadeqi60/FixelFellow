@@ -1,3 +1,3 @@
 # FixelFellow
 
-**MEG, EEG, MRI & Multimodal Neuroimaging **
+**MEG, EEG, MRI & Multimodal Neuroimaging**

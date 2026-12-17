@@ -1,0 +1,10 @@
+target/
+node_modules/
+web/dist/
+*.bin.tmp
+*.whl
+web/tmp-*
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

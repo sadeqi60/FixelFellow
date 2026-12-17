@@ -1,0 +1,460 @@
+//! WebAssembly bindings for fixelMEG. The whole engine runs inside a dedicated
+//! Web Worker; heavy loops use a rayon thread pool backed by Web Workers
+//! (wasm-bindgen-rayon, shared memory) and brainchop inference can run on
+//! WebGPU through wgpu.
+
+use fxcore::session::*;
+use js_sys::{Float32Array, Function, Uint32Array, Uint8Array};
+use serde_json::Value;
+use wasm_bindgen::prelude::*;
+
+#[cfg(target_arch = "wasm32")]
+pub use wasm_bindgen_rayon::init_thread_pool;
+
+fn jerr(e: String) -> JsValue {
+    JsValue::from_str(&e)
+}
+fn js(v: Value) -> String {
+    v.to_string()
+}
+
+struct SyncFn(Function);
+unsafe impl Sync for SyncFn {}
+unsafe impl Send for SyncFn {}
+impl SyncFn {
+    fn call(&self, a: u32, b: u32) {
+        let _ = self.0.call2(&JsValue::NULL, &JsValue::from(a), &JsValue::from(b));
+    }
+}
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    console_error_panic_hook::set_once();
+}
+
+#[wasm_bindgen]
+pub fn threads() -> usize {
+    rayon::current_num_threads()
+}
+
+#[wasm_bindgen]
+pub struct Engine {
+    s: Session,
+}
+
+#[wasm_bindgen]
+impl Engine {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Engine {
+        Engine { s: Session::new() }
+    }
+
+    // ---------------------------------------------------------------- MEG
+    pub fn load_fif(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_fif(buf).map(js).map_err(jerr)
+    }
+    pub fn load_mat(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_mat(buf).map(js).map_err(jerr)
+    }
+    pub fn load_edf(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_edf(buf).map(js).map_err(jerr)
+    }
+    pub fn load_brainvision(&mut self, vhdr: &str, eeg: &[u8], vmrk: Option<String>) -> Result<String, JsValue> {
+        self.s.load_brainvision(vhdr, eeg, vmrk.as_deref()).map(js).map_err(jerr)
+    }
+    pub fn load_set(&mut self, set: &[u8], fdt: Option<Vec<u8>>) -> Result<String, JsValue> {
+        self.s.load_set(set, fdt.as_deref()).map(js).map_err(jerr)
+    }
+    pub fn sleep_load_hypnogram(&mut self, buf: &[u8], epoch: f64) -> Result<String, JsValue> {
+        self.s.sleep_load_hypnogram(buf, epoch).map(js).map_err(jerr)
+    }
+    pub fn sleep_analyze(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_sleep::SleepRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.sleep_analyze(&r).map(js).map_err(jerr)
+    }
+    pub fn fmri_load(&mut self, buf: &[u8], name: &str, tr: f64) -> Result<String, JsValue> {
+        self.s.fmri_load(buf, name, tr).map(js).map_err(jerr)
+    }
+    pub fn fmri_set_events(&mut self, json: &str) -> Result<String, JsValue> {
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fmri_set_events(&v).map(js).map_err(jerr)
+    }
+    pub fn fmri_preprocess(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_fmri::FmriPreRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fmri_preprocess(&r).map(js).map_err(jerr)
+    }
+    pub fn fmri_qc(&self) -> Result<String, JsValue> {
+        self.s.fmri_qc_json().map(js).map_err(jerr)
+    }
+    pub fn fmri_volume(&self, kind: &str) -> Result<Float32Array, JsValue> {
+        self.s.fmri_volume(kind).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fmri_carpet(&self, rows: usize) -> Result<String, JsValue> {
+        self.s.fmri_carpet(rows).map(js).map_err(jerr)
+    }
+    pub fn fmri_coreg(&mut self) -> Result<String, JsValue> {
+        self.s.fmri_coreg().map(js).map_err(jerr)
+    }
+    pub fn fmri_glm(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_fmri::FmriGlmRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fmri_glm(&r).map(js).map_err(jerr)
+    }
+    pub fn fmri_voxel(&self, i: usize, j: usize, k: usize) -> Result<String, JsValue> {
+        self.s.fmri_voxel([i, j, k]).map(js).map_err(jerr)
+    }
+    pub fn fmri_rest(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_fmri::FmriRestRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fmri_rest(&r).map(js).map_err(jerr)
+    }
+    pub fn mm_prior(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_multimodal::PriorRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.mm_prior(&r).map(js).map_err(jerr)
+    }
+    pub fn mm_prior_apply(&mut self, on: bool) -> Result<String, JsValue> {
+        self.s.mm_prior_apply(on).map(js).map_err(jerr)
+    }
+    pub fn mm_compare(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_multimodal::CompareRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.mm_compare(&r).map(js).map_err(jerr)
+    }
+    pub fn mm_networks(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_multimodal::NetRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.mm_networks(&r).map(js).map_err(jerr)
+    }
+    pub fn tfr(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_analysis::TfrRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.tfr(&r).map(js).map_err(jerr)
+    }
+    pub fn cluster_test(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_analysis::ClusterRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.cluster_test(&r).map(js).map_err(jerr)
+    }
+    pub fn decode(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_analysis::DecodeRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.decode(&r).map(js).map_err(jerr)
+    }
+    pub fn group_add(&mut self, name: &str) -> Result<String, JsValue> {
+        self.s.group_add(name).map(js).map_err(jerr)
+    }
+    pub fn group_list(&self) -> String {
+        self.s.group_list().to_string()
+    }
+    pub fn group_remove(&mut self, i: usize) -> String {
+        self.s.group_remove(i).to_string()
+    }
+    pub fn group_analyze(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_analysis::GroupRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.group_analyze(&r).map(js).map_err(jerr)
+    }
+    pub fn erp_measures(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_eeg::ErpRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.erp_measures(&r).map(js).map_err(jerr)
+    }
+    pub fn evoked_difference(&mut self, a: usize, b: usize) -> Result<String, JsValue> {
+        self.s.evoked_difference(a, b).map(js).map_err(jerr)
+    }
+    pub fn montage_list(&self) -> String {
+        fxcore::session::Session::montage_list().to_string()
+    }
+    /// name: standard montage, or "custom" with custom_json {names, pos, nasion, lpa, rpa}
+    pub fn set_montage(&mut self, name: &str, custom_json: Option<String>) -> Result<String, JsValue> {
+        let c: Option<serde_json::Value> = match custom_json { Some(s) => Some(serde_json::from_str(&s).map_err(|e| jerr(e.to_string()))?), None => None };
+        self.s.set_montage(name, c.as_ref()).map(js).map_err(jerr)
+    }
+    pub fn set_reference(&mut self, kind: &str, chans_json: &str) -> Result<String, JsValue> {
+        let ch: Vec<String> = serde_json::from_str(chans_json).unwrap_or_default();
+        self.s.set_reference(kind, &ch).map(js).map_err(jerr)
+    }
+    pub fn set_modality(&mut self, m: &str) -> Result<String, JsValue> {
+        self.s.set_modality(m).map(js).map_err(jerr)
+    }
+    pub fn set_bads(&mut self, bads_json: &str) -> Result<(), JsValue> {
+        let b: Vec<String> = serde_json::from_str(bads_json).map_err(|e| jerr(e.to_string()))?;
+        self.s.set_bads(b).map_err(jerr)
+    }
+    pub fn channels(&self) -> String {
+        serde_json::to_string(&self.s.channels()).unwrap()
+    }
+    pub fn raw_window(&self, picks: &[u32], start: f64, dur: f64, n_out: usize) -> Float32Array {
+        let p: Vec<usize> = picks.iter().map(|&x| x as usize).collect();
+        Float32Array::from(&self.s.raw_window(&p, start, dur, n_out)[..])
+    }
+    pub fn find_events(&mut self, stim: &str) -> String {
+        js(self.s.find_events(if stim.is_empty() { None } else { Some(stim) }))
+    }
+    pub fn set_events(&mut self, json: &str) -> Result<String, JsValue> {
+        let ev: Vec<(i64, i64)> = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        Ok(js(self.s.set_events(ev)))
+    }
+    pub fn filter(&mut self, json: &str) -> Result<String, JsValue> {
+        let p: FilterParams = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.filter(&p).map(js).map_err(jerr)
+    }
+    pub fn psd(&self, fmin: f64, fmax: f64, kind: &str) -> Result<String, JsValue> {
+        self.s.psd(fmin, fmax, kind).map(js).map_err(jerr)
+    }
+    pub fn ica_fit(&mut self, n_comp: usize, seed: u32) -> Result<String, JsValue> {
+        self.s.ica_fit(n_comp, seed as u64).map(js).map_err(jerr)
+    }
+    pub fn ica_sources_window(&self, start: f64, dur: f64, n_out: usize) -> Result<Float32Array, JsValue> {
+        self.s.ica_sources_window(start, dur, n_out).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn ica_apply(&mut self, exclude: &[u32]) -> Result<String, JsValue> {
+        let e: Vec<usize> = exclude.iter().map(|&x| x as usize).collect();
+        self.s.ica_apply(&e).map(js).map_err(jerr)
+    }
+    pub fn make_epochs(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: EpochRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.make_epochs(&r).map(js).map_err(jerr)
+    }
+    pub fn evoked(&self, i: usize) -> Result<Float32Array, JsValue> {
+        self.s.evoked(i).map(|(d, _, _)| Float32Array::from(&d[..])).map_err(jerr)
+    }
+    pub fn evoked_summary(&self, i: usize) -> Result<String, JsValue> {
+        self.s.evoked_summary(i).map(js).map_err(jerr)
+    }
+    pub fn topo_layout(&self) -> String {
+        js(self.s.topo_layout())
+    }
+    /// cond >= 0: evoked index; cond < 0: ICA component (-cond-1)
+    pub fn topomap(&self, kind: &str, cond: i32, t_idx: usize) -> Result<Float32Array, JsValue> {
+        self.s.topomap(kind, cond as i64, t_idx).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+
+    // ---------------------------------------------------------------- MRI
+    pub fn load_mri(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_mri(buf).map(js).map_err(jerr)
+    }
+    pub fn dicom_begin(&mut self) {
+        self.s.dicom_begin()
+    }
+    pub fn dicom_add(&mut self, name: &str, buf: &[u8]) -> Result<usize, JsValue> {
+        self.s.dicom_add(name, buf).map_err(jerr)
+    }
+    pub fn dicom_series(&self) -> String {
+        js(self.s.dicom_series())
+    }
+    pub fn dicom_finish(&mut self, uid: &str) -> Result<String, JsValue> {
+        self.s.dicom_finish(if uid.is_empty() { None } else { Some(uid) }).map(js).map_err(jerr)
+    }
+    pub fn trans_from_landmarks(&mut self, json: &str) -> Result<String, JsValue> {
+        let v: Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.trans_from_landmarks(&v).map(js).map_err(jerr)
+    }
+    pub fn ggseg(&mut self, atlas: usize) -> Result<String, JsValue> {
+        self.s.ggseg(atlas).map(js).map_err(jerr)
+    }
+    pub fn t1(&self) -> Result<Uint8Array, JsValue> {
+        self.s.t1().map(Uint8Array::from).map_err(jerr)
+    }
+    pub fn labels(&self) -> Result<Uint8Array, JsValue> {
+        self.s.labels.as_deref().map(Uint8Array::from).ok_or_else(|| jerr("no labels".into()))
+    }
+    pub fn set_labels(&mut self, lab: Vec<u8>, cleanup: bool) -> Result<(), JsValue> {
+        self.s.set_labels(lab, cleanup).map_err(jerr)
+    }
+    pub fn set_colormap(&mut self, json: &str) {
+        if let Ok(v) = serde_json::from_str::<Value>(json) {
+            self.s.set_dk_colors(&v);
+        }
+    }
+    pub fn segment_cpu(&mut self, model: &str, bin: &[u8], progress: Function) -> Result<String, JsValue> {
+        let pf = SyncFn(progress);
+        let cb = move |l: usize, n: usize| pf.call(l as u32, n as u32);
+        self.s.segment_cpu(model, bin, &cb).map(js).map_err(jerr)
+    }
+    /// opts: {"spacing": mm, "vol_spacing": mm (0 = cortex only), "mesh_mm": display mesh resolution, "deep_meshes": bool}
+    pub fn build_anatomy(&mut self, opts: &str, progress: Function) -> Result<String, JsValue> {
+        let cb = |s: &str, f: f64| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
+        };
+        let o: Value = serde_json::from_str(opts).map_err(|e| jerr(e.to_string()))?;
+        self.s.build_anatomy_with(&o, &cb).map(js).map_err(jerr)
+    }
+    pub fn mni_registration(&mut self) -> Result<String, JsValue> {
+        self.s.mni_registration().map(js).map_err(jerr)
+    }
+    /// Add an MNI-space atlas (gzipped NIfTI bytes + its index.json entry) to the subject.
+    pub fn load_mni_atlas(&mut self, buf: &[u8], meta: &str) -> Result<String, JsValue> {
+        self.s.load_mni_atlas(buf, meta).map(js).map_err(jerr)
+    }
+    pub fn combine_atlases(&mut self, a: usize, b: usize) -> Result<String, JsValue> {
+        self.s.combine_atlases(a, b).map(js).map_err(jerr)
+    }
+    /// Subject-space label volume of an atlas (256^3, conformed LIA voxels; 0 = none, k+1 = parcel k).
+    pub fn atlas_volume(&self, i: usize) -> Result<js_sys::Uint16Array, JsValue> {
+        self.s.atlas_volume(i).map(|v| js_sys::Uint16Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn vol_sources(&self) -> Result<String, JsValue> {
+        self.s.vol_sources().map(js).map_err(jerr)
+    }
+    pub fn region_psd(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: SpectrumRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.region_psd(&r).map(js).map_err(jerr)
+    }
+    pub fn source_band_power(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: SpectrumRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.source_band_power(&r).map(js).map_err(jerr)
+    }
+    pub fn source_psd(&mut self, src: usize, json: &str) -> Result<String, JsValue> {
+        let r: SpectrumRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.source_psd(src, &r).map(js).map_err(jerr)
+    }
+    pub fn surface_positions(&self, name: &str) -> Result<Float32Array, JsValue> {
+        self.s.surface(name).map(|s| Float32Array::from(&s.flat_positions_f32()[..])).map_err(jerr)
+    }
+    pub fn surface_normals(&self, name: &str) -> Result<Float32Array, JsValue> {
+        self.s.surface(name).map(|s| Float32Array::from(&s.flat_normals_f32()[..])).map_err(jerr)
+    }
+    pub fn surface_indices(&self, name: &str) -> Result<Uint32Array, JsValue> {
+        self.s.surface(name).map(|s| Uint32Array::from(&s.flat_tris_u32()[..])).map_err(jerr)
+    }
+    pub fn sources(&self) -> Result<Float32Array, JsValue> {
+        let an = self.s.anat.as_ref().ok_or_else(|| jerr("no anatomy".into()))?;
+        let v: Vec<f32> = an.src.rr.iter().flat_map(|p| p.iter().map(|x| (*x * 1e3) as f32)).collect();
+        Ok(Float32Array::from(&v[..]))
+    }
+    pub fn atlas(&self, i: usize) -> Result<String, JsValue> {
+        self.s.atlas_json(i).map(js).map_err(jerr)
+    }
+    pub fn atlas_vertex_parcels(&self, i: usize, h: usize) -> Result<Uint32Array, JsValue> {
+        self.s.atlas_vertex_parcels(i, h).map(|v| Uint32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn pial_to_src(&self, h: usize) -> Result<Uint32Array, JsValue> {
+        self.s.pial_to_src(h).map(|v| Uint32Array::from(&v[..])).map_err(jerr)
+    }
+
+    // ------------------------------------- FreeSurfer files (neuroformats-rs)
+    pub fn fs_load(&mut self, name: &str, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.fs_load(name, buf).map(js).map_err(jerr)
+    }
+    pub fn fs_list(&self) -> String {
+        js(self.s.fs_list())
+    }
+    pub fn fs_clear(&mut self) {
+        self.s.fs_clear()
+    }
+    pub fn fs_positions(&self, id: usize) -> Result<Float32Array, JsValue> {
+        self.s.fs_positions(id).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fs_faces(&self, id: usize) -> Result<Uint32Array, JsValue> {
+        self.s.fs_faces(id).map(|v| Uint32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fs_values(&self, id: usize) -> Result<Float32Array, JsValue> {
+        self.s.fs_values(id).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fs_label_vertices(&self, id: usize) -> Result<Uint32Array, JsValue> {
+        self.s.fs_label_vertices(id).map(|v| Uint32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fs_colors(&self, id: usize, lo: f64, hi: f64) -> Result<Uint8Array, JsValue> {
+        self.s.fs_colors(id, lo, hi).map(|v| Uint8Array::from(&v[..])).map_err(jerr)
+    }
+    /// Mesh export (glTF / PLY / OBJ text) through neuroformats' BrainMesh.
+    pub fn export_mesh(&self, fmt: &str, pos: &[f32], faces: &[u32], colors: Option<Vec<u8>>) -> Result<String, JsValue> {
+        fxcore::fsurf::export_mesh(fmt, pos, faces, colors.as_deref()).map_err(jerr)
+    }
+    /// Noise covariance from an empty-room FIF recording.
+    pub fn load_empty_room(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_empty_room(buf).map(js).map_err(jerr)
+    }
+
+    // ------------------------------------------------------ coreg / source
+    pub fn coregister(&mut self) -> Result<String, JsValue> {
+        self.s.coregister().map(js).map_err(jerr)
+    }
+    pub fn set_trans(&mut self, json: &str) -> Result<String, JsValue> {
+        let m: [[f64; 4]; 4] = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.set_trans(m).map(js).map_err(jerr)
+    }
+    pub fn load_trans(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_trans(buf).map(js).map_err(jerr)
+    }
+    pub fn sensors_and_dig(&self) -> Result<String, JsValue> {
+        self.s.sensors_and_dig().map(js).map_err(jerr)
+    }
+    pub fn forward(&mut self) -> Result<String, JsValue> {
+        self.s.forward().map(js).map_err(jerr)
+    }
+    pub fn inverse(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: InverseRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.inverse(&r).map(js).map_err(jerr)
+    }
+    pub fn stc(&self) -> Result<Float32Array, JsValue> {
+        self.s.stc_data().map(Float32Array::from).map_err(jerr)
+    }
+    pub fn stc_parcels(&self, atlas: usize) -> Result<Float32Array, JsValue> {
+        self.s.stc_parcels(atlas).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn connectivity(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: ConnRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.connectivity(&r).map(js).map_err(jerr)
+    }
+    // ---------------------------------------------------------------- HMM
+    pub fn hmm_prepare(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_hmm::HmmRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.hmm_prepare(&r).map(js).map_err(jerr)
+    }
+    pub fn hmm_fit(&mut self, json: &str, progress: Function) -> Result<String, JsValue> {
+        let o: fxcore::hmm::FitOptions = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        let cb = |s: &str, f: f64| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
+        };
+        self.s.hmm_fit(&o, &cb).map(js).map_err(jerr)
+    }
+    /// model input for the WebGPU fitter: [t, d, ...row-major data]
+    pub fn hmm_series(&self) -> Result<js_sys::Float64Array, JsValue> {
+        let (x, t, d) = self.s.hmm_series().map_err(jerr)?;
+        let mut v = Vec::with_capacity(x.len() + 2);
+        v.push(t as f64);
+        v.push(d as f64);
+        v.extend_from_slice(x);
+        Ok(js_sys::Float64Array::from(&v[..]))
+    }
+    pub fn hmm_install(&mut self, json: &str) -> Result<String, JsValue> {
+        let v: Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        let p: fxcore::hmm::HmmParams = serde_json::from_value(v["params"].clone()).map_err(|e| jerr(e.to_string()))?;
+        let f = |k: &str| -> Vec<f64> { v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default() };
+        self.s
+            .hmm_install(p, f("history"), f("init_logliks"), v["n_iter"].as_u64().unwrap_or(0) as usize, v["device"].as_str().unwrap_or("WebGPU"), v["ms"].as_f64().unwrap_or(0.0))
+            .map(js)
+            .map_err(jerr)
+    }
+    pub fn hmm_gamma(&self) -> Result<Float32Array, JsValue> {
+        self.s.hmm_gamma().map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn hmm_topo(&self, k: usize) -> Result<Float32Array, JsValue> {
+        self.s.hmm_topo(k).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+}
+
+/// Fit an HMM with the WebGPU backend. `series` = [t, d, ...data] from
+/// Engine.hmm_series; returns {params, history, init_logliks, n_iter, device}.
+#[wasm_bindgen]
+pub async fn hmm_fit_gpu(series: Vec<f64>, opts: String, progress: Function) -> Result<String, JsValue> {
+    let (t, d) = (series[0] as usize, series[1] as usize);
+    let s = fxcore::hmm::Series { x: series[2..].to_vec(), t, d };
+    let o: fxcore::hmm::FitOptions = serde_json::from_str(&opts).map_err(|e| jerr(e.to_string()))?;
+    let ctx = fxgpu::GpuContext::new().await.map_err(jerr)?;
+    let dev = format!("WebGPU · {}", ctx.info.adapter);
+    let cb = |m: &str, f: f64| {
+        let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(m), &JsValue::from(f));
+    };
+    let r = fxgpu::hmm::fit_gpu(&ctx, &s, &o, &cb).await.map_err(jerr)?;
+    Ok(serde_json::json!({"params": r.params, "history": r.history, "init_logliks": r.init_logliks, "n_iter": r.n_iter, "device": dev}).to_string())
+}
+
+/// Brainchop inference on WebGPU. Returns raw labels (256^3) or rejects if no
+/// adapter is available (the caller then falls back to the CPU path).
+#[wasm_bindgen]
+pub async fn segment_gpu(model: String, bin: Vec<u8>, conformed: Vec<u8>, progress: Function) -> Result<Uint8Array, JsValue> {
+    let spec = fxcore::meshnet::model_spec(&model).ok_or_else(|| jerr("unknown model".into()))?;
+    let net = fxcore::meshnet::MeshNet::load(spec, &bin).map_err(jerr)?;
+    let mut ctx = fxgpu::GpuContext::new().await.map_err(jerr)?;
+    let info = format!("{} ({})", ctx.info.adapter, ctx.info.backend);
+    let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(&info), &JsValue::from(-1));
+    let cb = |l: usize, n: usize| {
+        let _ = progress.call2(&JsValue::NULL, &JsValue::from(l as u32), &JsValue::from(n as u32));
+    };
+    let lab = fxgpu::infer_gpu(&mut ctx, &net, &conformed, &cb).await.map_err(jerr)?;
+    Ok(Uint8Array::from(&lab[..]))
+}
